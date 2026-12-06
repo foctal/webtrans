@@ -124,6 +124,9 @@ impl Headers {
             } else {
                 saw_regular_field = true;
             }
+            if name == "origin" && fields.contains_key(&name) {
+                return Err(DecodeError::InvalidFieldValue);
+            }
             fields.insert(name, value);
 
             // Recover the original buffer after chained parsing.
@@ -354,12 +357,10 @@ pub fn decode_prefix<B: Buf>(buf: &mut B, size: u8) -> Result<(u8, usize), Decod
         }
 
         let byte = buf.get_u8() as usize;
-        if power >= usize::BITS as usize {
+        if power >= usize::BITS as usize || (byte & 127) > (usize::MAX >> power) {
             return Err(DecodeError::BoundsExceeded);
         }
-        let increment = (byte & 127)
-            .checked_shl(power as u32)
-            .ok_or(DecodeError::BoundsExceeded)?;
+        let increment = (byte & 127) << power;
         value = value
             .checked_add(increment)
             .ok_or(DecodeError::BoundsExceeded)?;
@@ -411,10 +412,10 @@ pub fn decode_string<B: Buf>(buf: &mut B, size: u8) -> Result<Vec<u8>, DecodeErr
 
     let payload = buf.copy_to_bytes(len);
     let value: Vec<u8> = if flags & 1 == 0 {
-        payload.into_iter().collect()
+        payload.to_vec()
     } else {
         let mut decoded = Vec::new();
-        for byte in payload.into_iter().collect::<Vec<u8>>().hpack_decode() {
+        for byte in payload.hpack_decode() {
             decoded.push(byte?);
         }
         decoded
@@ -596,6 +597,29 @@ mod tests {
             Headers::encode_literal(&mut encoded, name, value);
         }
         encoded
+    }
+
+    #[test]
+    fn rejects_duplicate_origin_fields() {
+        let block = encoded_literal_fields(&[
+            ("origin", "https://one.example"),
+            ("origin", "https://two.example"),
+        ]);
+        assert!(matches!(
+            Headers::decode(&mut block.as_slice()),
+            Err(DecodeError::InvalidFieldValue)
+        ));
+    }
+
+    #[test]
+    fn prefix_must_fit_in_usize() {
+        let mut bytes = vec![0x7f];
+        bytes.extend(std::iter::repeat_n(0x80, (usize::BITS / 7) as usize));
+        bytes.push(1 << (usize::BITS % 7));
+        assert!(matches!(
+            decode_prefix(&mut bytes.as_slice(), 7),
+            Err(DecodeError::BoundsExceeded)
+        ));
     }
 
     #[test]

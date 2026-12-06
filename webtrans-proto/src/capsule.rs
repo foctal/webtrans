@@ -7,9 +7,6 @@ use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
 use crate::{VarInt, VarIntUnexpectedEnd};
 
-// The draft (draft-ietf-webtrans-http3-06) specifies type 0x2843, which encodes as 0x68 0x43.
-// Some wire traces show 0x43 0x28 (decoded as 808), so implementations may diverge.
-// Use 0x2843 per the current specification.
 const CLOSE_WEBTRANSPORT_SESSION_TYPE: u64 = 0x2843;
 const MAX_MESSAGE_SIZE: usize = 1024;
 const MAX_CLOSE_PAYLOAD_SIZE: usize = 4 + MAX_MESSAGE_SIZE;

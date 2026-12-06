@@ -102,12 +102,18 @@ pub struct ConnectRequest {
 impl ConnectRequest {
     /// Decode a CONNECT request from an in-memory frame buffer.
     pub fn decode<B: Buf>(buf: &mut B) -> Result<Self, ConnectError> {
+        Self::decode_with_origin(buf).map(|(request, _)| request)
+    }
+
+    fn decode_with_origin<B: Buf>(buf: &mut B) -> Result<(Self, Option<String>), ConnectError> {
         let (typ, mut data) = Frame::read(buf).map_err(|_| ConnectError::UnexpectedEnd)?;
         if typ != Frame::HEADERS {
             return Err(ConnectError::UnexpectedFrame(typ));
         }
 
-        // The frame payload should be complete, so an additional UnexpectedEnd is unexpected here.
+        if data.remaining() > MAX_CONNECT_FRAME_SIZE {
+            return Err(ConnectError::MessageTooLong);
+        }
 
         let headers = qpack::Headers::decode(&mut data)?;
         headers.validate_pseudo_headers(&[
@@ -147,6 +153,18 @@ impl ConnectRequest {
             return Err(ConnectError::WrongProtocol(protocol.map(|s| s.to_string())));
         }
 
+        if authority.contains(['@', '/', '?', '#', '\\'])
+            || authority.bytes().any(|b| b.is_ascii_whitespace())
+            || authority.parse::<http::uri::Authority>().is_err()
+        {
+            return Err(ConnectError::InvalidAuthority);
+        }
+        if !path_and_query.starts_with('/')
+            || path_and_query.contains('\\')
+            || path_and_query.bytes().any(|b| b.is_ascii_whitespace())
+        {
+            return Err(ConnectError::WrongPath);
+        }
         let url = Url::parse(&format!("{scheme}://{authority}{path_and_query}"))?;
         if !url.username().is_empty() || url.password().is_some() {
             return Err(ConnectError::InvalidAuthority);
@@ -155,13 +173,22 @@ impl ConnectRequest {
             return Err(ConnectError::InvalidFragment);
         }
 
-        Ok(Self { url })
+        Ok((Self { url }, headers.get("origin").map(str::to_owned)))
     }
 
     /// Read and decode a CONNECT request from an async stream.
     pub async fn read<S: AsyncRead + Unpin>(stream: &mut S) -> Result<Self, ConnectError> {
+        Self::read_with_origin(stream)
+            .await
+            .map(|(request, _)| request)
+    }
+
+    /// Read a CONNECT request and its optional Origin header.
+    pub async fn read_with_origin<S: AsyncRead + Unpin>(
+        stream: &mut S,
+    ) -> Result<(Self, Option<String>), ConnectError> {
         let frame = read_frame(stream).await?;
-        Self::decode(&mut frame.as_slice())
+        Self::decode_with_origin(&mut frame.as_slice())
     }
 
     /// Encode this CONNECT request into a HEADERS frame.
@@ -203,6 +230,9 @@ impl ConnectResponse {
             return Err(ConnectError::UnexpectedFrame(typ));
         }
 
+        if data.remaining() > MAX_CONNECT_FRAME_SIZE {
+            return Err(ConnectError::MessageTooLong);
+        }
         let headers = qpack::Headers::decode(&mut data)?;
         headers.validate_pseudo_headers(&[":status"])?;
 
@@ -297,6 +327,41 @@ mod tests {
         assert_eq!(typ, Frame::HEADERS);
         let headers = qpack::Headers::decode(&mut payload).unwrap();
         assert_eq!(headers.get(":protocol"), Some("webtransport-h3"));
+    }
+
+    fn request_fields(authority: &str, path: &str) -> Vec<u8> {
+        let mut headers = qpack::Headers::default();
+        for (name, value) in [
+            (":method", "CONNECT"),
+            (":protocol", WEBTRANSPORT_PROTOCOL),
+            (":scheme", "https"),
+            (":authority", authority),
+            (":path", path),
+            ("origin", "https://app.example"),
+        ] {
+            headers.set(name, value);
+        }
+        let mut frame = Vec::new();
+        encode_headers_frame(&mut frame, &headers);
+        frame
+    }
+
+    #[test]
+    fn origin_and_target_are_separate_fields() {
+        let frame = request_fields("[::1]:4433", "/echo?q=1");
+        let (request, origin) = ConnectRequest::decode_with_origin(&mut frame.as_slice()).unwrap();
+        assert_eq!(request.url.as_str(), "https://[::1]:4433/echo?q=1");
+        assert_eq!(origin.as_deref(), Some("https://app.example"));
+        for (authority, path) in [
+            ("", "/echo"),
+            ("localhost/extra", "/echo"),
+            ("localhost", "relative"),
+            ("localhost", ""),
+            ("localhost", "/a\\b"),
+        ] {
+            let frame = request_fields(authority, path);
+            assert!(ConnectRequest::decode(&mut frame.as_slice()).is_err());
+        }
     }
 
     #[test]

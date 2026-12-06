@@ -5,7 +5,7 @@
 
 #[derive(Debug, Default, PartialEq, Clone)]
 pub struct BitWindow {
-    pub byte: u32,
+    pub byte: usize,
     pub bit: u32,
     pub count: u32,
 }
@@ -18,18 +18,10 @@ impl BitWindow {
     pub fn forwards(&mut self, step: u32) {
         self.bit += self.count;
 
-        self.byte += self.bit / 8;
+        self.byte += (self.bit / 8) as usize;
         self.bit %= 8;
 
         self.count = step;
-    }
-
-    pub fn opposite_bit_window(&self) -> BitWindow {
-        BitWindow {
-            byte: self.byte,
-            bit: self.bit,
-            count: 8 - (self.bit % 8),
-        }
     }
 }
 
@@ -57,49 +49,10 @@ struct HuffmanDecoder {
 }
 
 impl HuffmanDecoder {
-    fn check_eof(&self, bit_pos: &mut BitWindow, input: &[u8]) -> Result<Option<u32>, Error> {
-        use std::cmp::Ordering;
-        match ((bit_pos.byte + 1) as usize).cmp(&input.len()) {
-            // Cursor is beyond the input bounds.
-            Ordering::Greater => {
-                return Ok(None);
-            }
-            // Cursor is positioned on the final byte.
-            Ordering::Equal => {
-                let side = bit_pos.opposite_bit_window();
-
-                let rest = match read_bits(input, side.byte, side.bit, side.count) {
-                    Ok(x) => x,
-                    Err(()) => {
-                        return Err(Error::MissingBits(side));
-                    }
-                };
-
-                let eof_filler = ((2u16 << (side.count - 1)) - 1) as u8;
-                if rest & eof_filler == eof_filler {
-                    return Ok(None);
-                }
-            }
-            Ordering::Less => {}
-        }
-        Err(Error::MissingBits(bit_pos.clone()))
-    }
-
-    fn fetch_value(&self, bit_pos: &mut BitWindow, input: &[u8]) -> Result<Option<u32>, Error> {
-        match read_bits(input, bit_pos.byte, bit_pos.bit, bit_pos.count) {
-            Ok(value) => Ok(Some(value as u32)),
-            Err(()) => self.check_eof(bit_pos, input),
-        }
-    }
-
-    fn decode_next(&self, bit_pos: &mut BitWindow, input: &[u8]) -> Result<Option<u8>, Error> {
+    fn decode_next(&self, bit_pos: &mut BitWindow, input: &[u8]) -> Result<u8, Error> {
         bit_pos.forwards(self.lookup);
-
-        let value = match self.fetch_value(bit_pos, input) {
-            Ok(Some(value)) => value as usize,
-            Ok(None) => return Ok(None),
-            Err(err) => return Err(err),
-        };
+        let value = read_bits(input, bit_pos.byte, bit_pos.bit, bit_pos.count)
+            .map_err(|()| Error::MissingBits(bit_pos.clone()))? as usize;
 
         let at_value = match (self.table).get(value) {
             Some(x) => x,
@@ -107,7 +60,7 @@ impl HuffmanDecoder {
         };
 
         match at_value {
-            DecodeValue::Sym(x) => Ok(Some(*x)),
+            DecodeValue::Sym(x) => Ok(*x),
             DecodeValue::Partial(d) => d.decode_next(bit_pos, input),
         }
     }
@@ -115,25 +68,14 @@ impl HuffmanDecoder {
 
 /// Read `len` bits from the `src` slice at the specified position.
 ///
-/// Never read more than 8 bits at a time. `bit_offset` may be larger than 8.
-fn read_bits(src: &[u8], mut byte_offset: u32, mut bit_offset: u32, len: u32) -> Result<u8, ()> {
-    if len == 0 || len > 8 || src.len() as u32 * 8 < (byte_offset * 8) + bit_offset + len {
-        return Err(());
+fn read_bits(src: &[u8], byte_offset: usize, bit_offset: u32, len: u32) -> Result<u8, ()> {
+    let first = *src.get(byte_offset).ok_or(())?;
+    if bit_offset + len <= 8 {
+        return Ok((first << bit_offset) >> (8 - len));
     }
-
-    // Normalize offsets when the bit offset spans multiple bytes.
-    byte_offset += bit_offset / 8;
-    bit_offset -= (bit_offset / 8) * 8;
-
-    Ok(if bit_offset + len <= 8 {
-        // Read all bits from a single byte.
-        (src[byte_offset as usize] << bit_offset) >> (8 - len)
-    } else {
-        // The requested range spans two bytes.
-        let mut result = (src[byte_offset as usize] as u16) << 8;
-        result |= src[byte_offset as usize + 1] as u16;
-        ((result << bit_offset) >> (16 - len)) as u8
-    })
+    let second = *src.get(byte_offset + 1).ok_or(())?;
+    let pair = u16::from_be_bytes([first, second]);
+    Ok(((pair << bit_offset) >> (16 - len)) as u8)
 }
 
 macro_rules! bits_decode {
@@ -333,18 +275,24 @@ EOF => (lookup: 8, []),
 
 pub struct DecodeIter<'a> {
     bit_pos: BitWindow,
-    content: &'a Vec<u8>,
+    content: &'a [u8],
 }
 
 impl Iterator for DecodeIter<'_> {
     type Item = Result<u8, Error>;
 
     fn next(&mut self) -> Option<Self::Item> {
-        match HPACK_STRING.decode_next(&mut self.bit_pos, self.content) {
-            Ok(Some(x)) => Some(Ok(x)),
-            Err(err) => Some(Err(err)),
-            Ok(None) => None,
+        // Padding is at most seven one-bits and starts at a symbol boundary.
+        let offset = self.bit_pos.bit + self.bit_pos.count;
+        let byte = self.bit_pos.byte + (offset / 8) as usize;
+        let bits = offset % 8;
+        let tail = self.content.get(byte..)?;
+        if tail.is_empty()
+            || (tail.len() == 1 && bits != 0 && tail[0] | (0xff << (8 - bits)) == 0xff)
+        {
+            return None;
         }
+        Some(HPACK_STRING.decode_next(&mut self.bit_pos, self.content))
     }
 }
 
@@ -352,11 +300,36 @@ pub trait HpackStringDecode {
     fn hpack_decode(&self) -> DecodeIter<'_>;
 }
 
-impl HpackStringDecode for Vec<u8> {
+impl HpackStringDecode for [u8] {
     fn hpack_decode(&self) -> DecodeIter<'_> {
         DecodeIter {
             bit_pos: BitWindow::new(),
             content: self,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn validates_padding_at_symbol_boundaries() {
+        // RFC 7541, Appendix C.4.1.
+        let name = [
+            0xf1, 0xe3, 0xc2, 0xe5, 0xf2, 0x3a, 0x6b, 0xa0, 0xab, 0x90, 0xf4, 0xff,
+        ];
+        assert_eq!(
+            name.hpack_decode().collect::<Result<Vec<_>, _>>().unwrap(),
+            b"www.example.com"
+        );
+        for invalid in [&[0xff][..], &[0xff, 0xff, 0xff, 0xff], &[0x18]] {
+            assert!(
+                invalid
+                    .hpack_decode()
+                    .collect::<Result<Vec<_>, _>>()
+                    .is_err()
+            );
         }
     }
 }
