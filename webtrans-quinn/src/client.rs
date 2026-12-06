@@ -148,11 +148,7 @@ impl ClientBuilder {
         self.build(crypto)
     }
 
-    /// Access dangerous configuration options.
-    ///
-    /// This method returns a builder that provides access to potentially insecure
-    /// TLS configurations. These options are opt-in and require explicit acknowledgment
-    /// through the builder pattern, making the security implications clear at the call site.
+    /// Configure a client without server certificate verification.
     pub fn dangerous(self) -> DangerousClientBuilder {
         DangerousClientBuilder { inner: self }
     }
@@ -194,24 +190,15 @@ impl Default for ClientBuilder {
 }
 
 #[cfg(any(feature = "ring", feature = "aws-lc-rs"))]
-/// Builder for dangerous TLS configuration options.
-///
-/// This builder exposes potentially insecure TLS settings. Use only when you
-/// understand the security implications, such as in local development or over
-/// a secure VPN connection.
+/// Opt-in configuration for unauthenticated TLS connections.
 pub struct DangerousClientBuilder {
     inner: ClientBuilder,
 }
 
 #[cfg(any(feature = "ring", feature = "aws-lc-rs"))]
 impl DangerousClientBuilder {
-    /// Disable certificate verification entirely.
-    ///
-    /// This makes the connection vulnerable to man-in-the-middle attacks.
-    /// Only use this in secure environments, such as local development or over a VPN.
-    ///
-    /// This method is memory-safe, but dangerous from a security perspective, hence
-    /// the explicit `dangerous()` builder requirement.
+    /// Disable server authentication for local testing.
+    /// Anyone able to intercept the connection can impersonate the server.
     pub fn with_no_certificate_verification(self) -> Result<Client, ClientError> {
         let noop = NoCertificateVerification(self.inner.provider.clone());
 
@@ -238,7 +225,7 @@ pub struct Client {
 impl Client {
     /// Manually create a client via a Quinn endpoint and config.
     ///
-    /// The ALPN must be set to [ALPN].
+    /// The ALPN must be set to [`crate::ALPN`].
     pub fn new(endpoint: quinn::Endpoint, config: quinn::ClientConfig) -> Self {
         Self {
             endpoint,
@@ -302,7 +289,7 @@ impl Client {
     }
 }
 
-fn validate_url(url: &Url) -> Result<(), ClientError> {
+pub(crate) fn validate_url(url: &Url) -> Result<(), ClientError> {
     if url.scheme() != "https" {
         return Err(ClientError::InvalidUrl(
             "WebTransport requires an https URL".to_string(),

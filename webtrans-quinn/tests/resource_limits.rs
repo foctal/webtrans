@@ -269,12 +269,27 @@ async fn close_deadline_includes_a_credit_blocked_capsule_write() {
         .await
         .unwrap();
     let session = server_task.await.unwrap();
-    // Keep the CONNECT receive stream alive without reading its close capsule.
-    // The capsule exceeds the remaining stream credit and cannot finish writing.
     session.close(42, &[b'x'; 1024]);
-    let error = tokio::time::timeout(Duration::from_secs(7), conn.closed())
+    // The first DATA frame byte confirms submission started. The remaining
+    // capsule exceeds the 128-byte receive window and cannot finish writing.
+    let mut frame_type = [0xff];
+    tokio::time::timeout(TEST_TIMEOUT, recv.read_exact(&mut frame_type))
+        .await
+        .expect("the server must start writing the close capsule")
+        .unwrap();
+    assert_eq!(frame_type, [0]);
+
+    // Check the local deadline independently of UDP delivery to the peer.
+    tokio::time::pause();
+    tokio::time::advance(Duration::from_secs(5)).await;
+    tokio::time::timeout(Duration::from_millis(100), session.closed())
         .await
         .expect("the close deadline must include capsule submission");
+    tokio::time::resume();
+
+    let error = tokio::time::timeout(TEST_TIMEOUT, conn.closed())
+        .await
+        .expect("the peer must receive the application close");
     match error {
         quinn::ConnectionError::ApplicationClosed(close) => assert_eq!(
             close.error_code.into_inner(),

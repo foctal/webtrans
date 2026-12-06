@@ -9,7 +9,7 @@ repository = "https://github.com/foctal/webtrans"
 readme = "../README.md"
 keywords = ["network", "webtransport", "native"]
 categories = ["network-programming", "web-programming"]
-license = "MIT"
+license.workspace = true
 
 [dependencies]
 bytes = { workspace = true }
@@ -19,7 +19,8 @@ url = { workspace = true }
 tracing = { workspace = true }
 thiserror = { workspace = true }
 tokio = { version = "1", default-features = false, features = ["io-util", "macros", "sync", "time", "net"] }
-quion = { version = "0.2.1", default-features = false, features = ["runtime-tokio", "datagram"] }
+socket2 = "0.6"
+quion = { version = "0.3.1", default-features = false, features = ["runtime-tokio", "datagram"] }
 rustls = { version = "0.23.45", default-features = false, features = ["logging", "std"] }
 rustls-native-certs = "0.8"
 rcgen = "0.14"

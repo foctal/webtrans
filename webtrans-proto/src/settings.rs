@@ -159,30 +159,30 @@ impl Settings {
             return Err(SettingsError::UnexpectedFrame(typ));
         }
 
+        if data.remaining() > MAX_SETTINGS_FRAME_SIZE {
+            return Err(SettingsError::MessageTooLong);
+        }
         let mut settings = Settings::default();
         while data.has_remaining() {
             // Use InvalidSize because retrying will not help.
             let id = Setting::decode(&mut data).map_err(|_| SettingsError::InvalidSize)?;
             let value = VarInt::decode(&mut data).map_err(|_| SettingsError::InvalidSize)?;
-            // Only retain non-GREASE entries.
-            if !id.is_grease() {
-                if settings.0.contains_key(&id) {
-                    return Err(SettingsError::DuplicateSetting(id));
-                }
-                if matches!(
-                    id,
-                    Setting::ENABLE_CONNECT_PROTOCOL
-                        | Setting::ENABLE_DATAGRAM
-                        | Setting::ENABLE_DATAGRAM_DEPRECATED
-                        | Setting::WEBTRANSPORT_ENABLE_DEPRECATED
-                        | Setting::WT_ENABLED
-                ) && value.into_inner() > 1
-                {
-                    return Err(SettingsError::InvalidValue(id, value));
-                }
-                settings.0.insert(id, value);
+            if settings.0.insert(id, value).is_some() {
+                return Err(SettingsError::DuplicateSetting(id));
+            }
+            if matches!(
+                id,
+                Setting::ENABLE_CONNECT_PROTOCOL
+                    | Setting::ENABLE_DATAGRAM
+                    | Setting::ENABLE_DATAGRAM_DEPRECATED
+                    | Setting::WEBTRANSPORT_ENABLE_DEPRECATED
+                    | Setting::WT_ENABLED
+            ) && value.into_inner() > 1
+            {
+                return Err(SettingsError::InvalidValue(id, value));
             }
         }
+        settings.0.retain(|id, _| !id.is_grease());
 
         Ok(settings)
     }
@@ -268,14 +268,15 @@ impl Settings {
 
         self.insert(Setting::ENABLE_CONNECT_PROTOCOL, VarInt::from_u32(1));
         self.insert(Setting::ENABLE_DATAGRAM, VarInt::from_u32(1));
-        self.insert(Setting::ENABLE_DATAGRAM_DEPRECATED, VarInt::from_u32(1));
         self.insert(Setting::WT_ENABLED, VarInt::from_u32(1));
         self.insert(Setting::WEBTRANSPORT_MAX_SESSIONS, max);
 
         if include_deprecated {
+            self.insert(Setting::ENABLE_DATAGRAM_DEPRECATED, VarInt::from_u32(1));
             self.insert(Setting::WEBTRANSPORT_MAX_SESSIONS_DEPRECATED, max);
             self.insert(Setting::WEBTRANSPORT_ENABLE_DEPRECATED, VarInt::from_u32(1));
         } else {
+            self.0.remove(&Setting::ENABLE_DATAGRAM_DEPRECATED);
             self.0
                 .remove(&Setting::WEBTRANSPORT_MAX_SESSIONS_DEPRECATED);
             self.0.remove(&Setting::WEBTRANSPORT_ENABLE_DEPRECATED);
@@ -293,17 +294,6 @@ impl Settings {
         {
             return 1;
         }
-
-        // Observed from Chrome 114.0.5735.198 (July 19, 2023).
-        // Setting(1): 65536,              // qpack_max_table_capacity
-        // Setting(6): 16384,              // max_field_section_size
-        // Setting(7): 100,                // qpack_blocked_streams
-        // Setting(51): 1,                 // enable_datagram
-        // Setting(16765559): 1            // enable_datagram_deprecated
-        // Setting(727725890): 1,          // webtransport_max_sessions_deprecated
-        // Setting(4445614305): 454654587, // grease
-
-        // NOTE: The presence of ENABLE_WEBTRANSPORT implies ENABLE_CONNECT is supported.
 
         let datagram = self
             .get(&Setting::ENABLE_DATAGRAM)
@@ -393,7 +383,9 @@ mod tests {
     #[test]
     fn latest_settings_enable_webtransport() {
         let mut settings = Settings::default();
+        settings.enable_webtransport(1);
         settings.enable_webtransport_latest(1);
+        assert!(!settings.contains_key(&Setting::ENABLE_DATAGRAM_DEPRECATED));
 
         assert_eq!(settings.supports_webtransport(), 1);
         assert_eq!(

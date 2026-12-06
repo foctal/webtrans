@@ -27,7 +27,7 @@ impl SendStream {
             stream,
             driver: None,
             reliable_prefix: None,
-            priority: 0,
+            priority: quion::StreamPriority::default().0,
         }
     }
 
@@ -40,7 +40,7 @@ impl SendStream {
             stream,
             driver: None,
             reliable_prefix: enabled.then(|| quion::VarInt::from_u32(size as u32)),
-            priority: 0,
+            priority: quion::StreamPriority::default().0,
         }
     }
 
@@ -67,9 +67,12 @@ impl SendStream {
     pub async fn stopped(&mut self) -> Result<Option<u32>, WriteError> {
         self.stream
             .stopped()
-            .await
-            .map(|code| code.and_then(|code| webtrans_proto::error_from_http3(code.into_inner())))
-            .map_err(Into::into)
+            .await?
+            .map(|code| {
+                webtrans_proto::error_from_http3(code.into_inner())
+                    .ok_or(WriteError::InvalidStopped(code))
+            })
+            .transpose()
     }
 
     /// Write some data to the stream, returning the size written. See [`quion::SendStream::write`].

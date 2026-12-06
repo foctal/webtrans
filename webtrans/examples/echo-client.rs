@@ -36,8 +36,6 @@ async fn main() -> anyhow::Result<()> {
 
     let client: Client;
 
-    let is_local = is_localhost_url(&args.url);
-
     if args.tls_disable_verify {
         tracing::warn!("disabling TLS certificate verification");
         client = ClientBuilder::new()
@@ -47,15 +45,6 @@ async fn main() -> anyhow::Result<()> {
         let chain = load_pem_certs(path)?;
         anyhow::ensure!(!chain.is_empty(), "could not find certificate");
         client = ClientBuilder::new().with_server_certificates(chain)?;
-    } else if is_local {
-        tracing::warn!(
-            "no --tls-cert provided and target looks local ({}); \
-             using insecure mode for quick testing (equivalent to --tls-disable-verify)",
-            args.url
-        );
-        client = ClientBuilder::new()
-            .dangerous()
-            .with_no_certificate_verification()?;
     } else {
         client = ClientBuilder::new().with_system_roots()?;
     }
@@ -81,8 +70,6 @@ async fn main() -> anyhow::Result<()> {
     session.closed().await;
 
     tracing::info!("session closed");
-    tracing::info!("waiting a moment to ensure close");
-    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
 
     Ok(())
 }
@@ -93,17 +80,4 @@ fn load_pem_certs(path: &path::Path) -> anyhow::Result<Vec<CertificateDer<'stati
         .collect::<Result<_, _>>()
         .context("failed to load certs")?;
     Ok(chain)
-}
-
-fn is_localhost_url(url: &Url) -> bool {
-    // Localhost patterns:
-    // - Domain("localhost")
-    // - Ipv4(127.0.0.1)
-    // - Ipv6(::1)
-    match url.host() {
-        Some(url::Host::Domain(d)) => d.eq_ignore_ascii_case("localhost"),
-        Some(url::Host::Ipv4(ip)) => ip.is_loopback(),
-        Some(url::Host::Ipv6(ip)) => ip.is_loopback(),
-        None => false,
-    }
 }

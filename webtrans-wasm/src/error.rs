@@ -26,11 +26,13 @@ pub enum Error {
 }
 
 impl Error {
-    /// Return the error code used when closing the stream or session.
+    /// Return the stream error code if it fits in eight bits.
     pub fn code(&self) -> Option<u8> {
         match self {
             Error::SessionClosed { .. } => None,
-            Error::Session(e) | Error::Stream(e) => e.stream_error_code(),
+            Error::Session(e) | Error::Stream(e) => {
+                browser_stream_code(e).and_then(|code| u8::try_from(code).ok())
+            }
             _ => None,
         }
     }
@@ -56,17 +58,51 @@ impl webtrans_trait::Error for Error {
     fn session_error(&self) -> Option<(u32, String)> {
         match self {
             Error::SessionClosed { code, reason } => Some((*code, reason.clone())),
-            Error::Session(err) => err
-                .stream_error_code()
-                .map(|code| (u32::from(code), format!("{err:?}"))),
+            Error::Session(err) => browser_stream_code(err).map(|code| (code, format!("{err:?}"))),
             _ => None,
         }
     }
 
     fn stream_error(&self) -> Option<u32> {
         match self {
-            Error::Stream(err) => err.stream_error_code().map(u32::from),
+            Error::Stream(err) => browser_stream_code(err),
             _ => None,
         }
     }
+}
+
+pub(crate) async fn stream_closed(promise: js_sys::Promise) -> Result<Option<u8>, Error> {
+    match wasm_bindgen_futures::JsFuture::from(promise).await {
+        Ok(_) => Ok(None),
+        Err(value) => {
+            let error = Error::from(value);
+            error.code().map(Some).ok_or(error)
+        }
+    }
+}
+
+#[cfg(target_family = "wasm")]
+pub(crate) fn stream_reason(code: u32) -> JsValue {
+    let options = web_sys::WebTransportErrorOptions::new();
+    options.set_source(web_sys::WebTransportErrorSource::Stream);
+    let make_error = || -> Result<JsValue, JsValue> {
+        js_sys::Reflect::set(&options, &"streamErrorCode".into(), &code.into())?;
+        if let Ok(error) = web_sys::WebTransportError::new_with_message_and_options("", &options)
+            && browser_stream_code(&error) == Some(code)
+        {
+            return Ok(error.into());
+        }
+        // Older browsers take a single options dictionary.
+        let constructor: js_sys::Function =
+            js_sys::Reflect::get(&js_sys::global(), &"WebTransportError".into())?.dyn_into()?;
+        js_sys::Reflect::construct(&constructor, &js_sys::Array::of1(&options))
+    };
+    make_error().unwrap_or_else(|error| error)
+}
+
+fn browser_stream_code(error: &web_sys::WebTransportError) -> Option<u32> {
+    js_sys::Reflect::get(error, &"streamErrorCode".into())
+        .ok()?
+        .as_f64()
+        .map(|code| code as u32)
 }

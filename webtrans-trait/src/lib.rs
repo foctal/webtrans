@@ -12,7 +12,7 @@ use bytes::{Buf, BufMut, Bytes, BytesMut};
 
 /// Error trait for WebTransport operations.
 ///
-/// Implementations must be Send + Sync + 'static to cross async boundaries.
+/// Native implementations must be Send and Sync.
 pub trait Error: std::error::Error + MaybeSend + MaybeSync + 'static {
     /// Return the error code and reason if this was an application error.
     ///
@@ -28,7 +28,7 @@ pub trait Error: std::error::Error + MaybeSend + MaybeSync + 'static {
 /// A WebTransport session that can accept/create streams and send/receive datagrams.
 ///
 /// The session can be cloned to create multiple handles.
-/// The session will be closed on drop.
+/// Use the close method to end the session explicitly.
 pub trait Session: Clone + MaybeSend + MaybeSync + 'static {
     /// Outgoing stream type returned by `open_*` and `accept_bi`.
     type SendStream: SendStream;
@@ -208,9 +208,7 @@ pub trait RecvStream: MaybeSend {
     /// Error type returned by receive-side stream operations.
     type Error: Error;
 
-    /// Read the next chunk of data, up to the max size.
-    ///
-    /// This returns a chunk of data instead of copying, which can be more efficient.
+    /// Read into the supplied slice and return the number of bytes copied, or None at EOF.
     fn read(
         &mut self,
         dst: &mut [u8],
@@ -255,9 +253,16 @@ pub trait RecvStream: MaybeSend {
     ) -> impl Future<Output = Result<Option<Bytes>, Self::Error>> + MaybeSend {
         async move {
             // Avoid excessive allocation; provide your own buffer to increase this limit.
-            let mut buf = BytesMut::with_capacity(max.min(8 * 1024));
-
-            Ok(self.read_buf(&mut buf).await?.map(|_| buf.freeze()))
+            if max == 0 {
+                return Ok(Some(Bytes::new()));
+            }
+            let mut buf = vec![0; max.min(8 * 1024)];
+            let Some(size) = self.read(&mut buf).await? else {
+                return Ok(None);
+            };
+            assert!(size <= buf.len(), "read exceeded the provided buffer");
+            buf.truncate(size);
+            Ok(Some(Bytes::from(buf)))
         }
     }
 
@@ -293,7 +298,10 @@ pub trait RecvStream: MaybeSend {
             let mut size = 0;
             while buf.has_remaining_mut() {
                 match self.read_buf(buf).await? {
-                    Some(n) => size += n,
+                    Some(n) => {
+                        assert!(n > 0, "read returned zero for a non-empty buffer");
+                        size += n;
+                    }
                     None => break,
                 }
             }
@@ -395,6 +403,7 @@ mod tests {
     fn read_chunk_respects_max_and_eof() {
         let mut stream = TestRecvStream::new(b"hello world");
 
+        assert_eq!(block_on(stream.read_chunk(0)).unwrap(), Some(Bytes::new()));
         let first = block_on(stream.read_chunk(5)).unwrap().unwrap();
         assert_eq!(first, Bytes::from_static(b"hello"));
 

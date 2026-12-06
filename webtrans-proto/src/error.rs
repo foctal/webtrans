@@ -6,7 +6,7 @@ const ERROR_LAST: u64 = 0x52e5ac983162;
 
 /// Map an HTTP/3 application error code into WebTransport error space.
 pub const fn error_from_http3(code: u64) -> Option<u32> {
-    if code < ERROR_FIRST || code > ERROR_LAST {
+    if code < ERROR_FIRST || code > ERROR_LAST || crate::grease::is_grease_value(code) {
         return None;
     }
 
@@ -66,5 +66,18 @@ impl Error {
     /// Wrap a displayable error value in `Error::Other`.
     pub fn other<E: std::fmt::Display>(e: E) -> Self {
         Self::Other(e.to_string())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn application_codes_skip_reserved_values() {
+        for code in [0, 29, 30, 31, u32::MAX] {
+            assert_eq!(error_from_http3(error_to_http3(code)), Some(code));
+        }
+        assert_eq!(error_from_http3(error_to_http3(30) - 1), None);
     }
 }

@@ -72,9 +72,12 @@ impl RecvStream {
     pub async fn received_reset(&mut self) -> Result<Option<u32>, ReadError> {
         self.inner
             .received_reset()
-            .await
-            .map(|code| code.and_then(|code| webtrans_proto::error_from_http3(code.into_inner())))
-            .map_err(Into::into)
+            .await?
+            .map(|code| {
+                webtrans_proto::error_from_http3(code.into_inner())
+                    .ok_or(ReadError::InvalidReset(code))
+            })
+            .transpose()
     }
 
     /// Return the underlying QUIC stream ID.

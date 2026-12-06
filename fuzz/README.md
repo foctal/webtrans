@@ -1,18 +1,14 @@
-# Fuzzing
+# Protocol decoder fuzzing
 
-Install `cargo-fuzz`, then run an individual decoder target:
+Install cargo-fuzz and a nightly Rust toolchain. From the workspace root, run:
 
-```bash
+```sh
+rustup toolchain install nightly
 cargo install cargo-fuzz
-cargo fuzz run varint
-cargo fuzz run qpack_huffman
-cargo fuzz run frame
-cargo fuzz run settings
-cargo fuzz run connect
-cargo fuzz run capsule
+cargo +nightly fuzz run connect
 ```
 
-The checked-in corpus covers truncated input, oversized declared lengths,
-duplicate SETTINGS, and non-canonical QUIC variable-length integers. Corpus
-files beginning with `hex:` are decoded by the harness before use so binary
-protocol seeds remain readable in reviews.
+The other targets are `varint`, `qpack_huffman`, `frame`, `settings`, and
+`capsule`. The seed corpus includes truncated frames, oversized lengths,
+duplicate settings, and non-canonical variable-length integers. Files with a
+`hex:` prefix contain hexadecimal data. Other inputs are read as raw bytes.
