@@ -115,7 +115,11 @@ impl webtrans_trait::RecvStream for RecvStream {
     }
 
     async fn closed(&mut self) -> Result<(), Self::Error> {
-        self.received_reset().await?;
-        Ok(())
+        match self.inner.received_reset().await {
+            Ok(None) => Ok(()),
+            Ok(Some(code)) => Err(quinn::ReadError::Reset(code).into()),
+            Err(quinn::ResetError::ConnectionLost(error)) => Err(SessionError::from(error).into()),
+            Err(quinn::ResetError::ZeroRttRejected) => unreachable!("0-RTT not supported"),
+        }
     }
 }

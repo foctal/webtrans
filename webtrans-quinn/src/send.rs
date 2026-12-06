@@ -125,7 +125,7 @@ impl webtrans_trait::SendStream for SendStream {
     type Error = WriteError;
 
     fn set_priority(&mut self, order: u8) {
-        Self::set_priority(self, order.into()).ok();
+        Self::set_priority(self, -i32::from(order)).ok();
     }
 
     fn reset(&mut self, code: u32) {

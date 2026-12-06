@@ -20,6 +20,7 @@ use crate::{
 
 use webtrans_proto::{Capsule, CapsuleError, Frame, UniStream, VarInt};
 
+const MAX_PENDING_STREAM_HEADERS: usize = 128;
 const MAX_CAPSULE_FRAME_SIZE: usize = 2 * 1024;
 
 #[derive(Debug)]
@@ -54,7 +55,7 @@ fn is_graceful_close(e: &webtrans_proto::CapsuleError) -> bool {
 ///
 /// Remember that WebTransport is layered on top of QUIC:
 ///   1. Each stream begins with bytes identifying the stream type and session ID.
-///   2. Error codes are encoded with the session ID, so they are not full QUIC error codes.
+///   2. Stream error codes are mapped into the HTTP/3 application error space.
 ///   3. Stream IDs may have gaps introduced by HTTP/3, transparent to the application.
 ///
 /// Deref is used to expose non-overloaded methods on [`quinn::Connection`].
@@ -62,12 +63,13 @@ fn is_graceful_close(e: &webtrans_proto::CapsuleError) -> bool {
 #[derive(Clone)]
 pub struct Session {
     conn: quinn::Connection,
+    capsule_close: Arc<std::sync::OnceLock<(u32, String)>>,
 
     // The session ID derived from the CONNECT request stream ID.
     session_id: Option<VarInt>,
 
     // The accept logic is stateful, so share it with Arc<Mutex>.
-    accept: Option<Arc<Mutex<SessionAccept>>>,
+    accept: Option<Arc<SharedAccept>>,
 
     // Cached headers that prefix each stream we open.
     header_uni: Vec<u8>,
@@ -101,16 +103,24 @@ impl Session {
         session_id.encode(&mut header_bi);
 
         let mut header_datagram = Vec::new();
-        session_id.encode(&mut header_datagram);
+        VarInt::from_u64(session_id.into_inner() / 4)
+            .unwrap()
+            .encode(&mut header_datagram);
 
         // Accept logic is stateful, so use an Arc<Mutex> to share it.
         let accept = SessionAccept::new(conn.clone(), session_id);
         let (close_tx, close_rx) = tokio::sync::mpsc::channel(1);
         let settings = Arc::new(settings);
 
+        let capsule_close = Arc::new(std::sync::OnceLock::new());
         let this = Self {
+            capsule_close: capsule_close.clone(),
             conn: conn.clone(),
-            accept: Some(Arc::new(Mutex::new(accept))),
+            accept: Some(Arc::new(SharedAccept {
+                streams: Mutex::new(accept),
+                uni: tokio::sync::Semaphore::new(1),
+                bi: tokio::sync::Semaphore::new(1),
+            })),
             session_id: Some(session_id),
             header_uni,
             header_bi,
@@ -128,6 +138,7 @@ impl Session {
             // until CONNECT closure processing has completed.
             match result {
                 Ok(Some((code, reason))) => {
+                    let _ = capsule_close.set((code, reason.clone()));
                     tracing::debug!("WebTransport close received: code={code} reason={reason}");
                     if conn.close_reason().is_none() {
                         Self::close_connection(&conn, code, reason.as_bytes());
@@ -157,6 +168,9 @@ impl Session {
                         Self::close_connection(&conn, 1, b"capsule error");
                     }
                 }
+            }
+            if conn.close_reason().is_none() {
+                Self::close_connection(&conn, 0, b"CONNECT stream ended");
             }
             drop(settings);
         });
@@ -302,6 +316,7 @@ impl Session {
     /// Connect using an established QUIC connection when creating the connection manually.
     /// This only works with a fresh QUIC connection negotiated with the HTTP/3 ALPN.
     pub async fn connect(conn: quinn::Connection, url: Url) -> Result<Session, ClientError> {
+        crate::client::validate_url(&url)?;
         // Perform the HTTP/3 handshake by sending/receiving SETTINGS frames.
         let settings = Settings::connect(&conn, true).await?;
 
@@ -318,8 +333,14 @@ impl Session {
     /// Accept a new unidirectional stream. See [`quinn::Connection::accept_uni`].
     pub async fn accept_uni(&self) -> Result<RecvStream, SessionError> {
         if let Some(accept) = &self.accept {
+            let _guard = accept
+                .uni
+                .acquire()
+                .await
+                .expect("accept semaphore is never closed");
             poll_fn(|cx| {
                 accept
+                    .streams
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner)
                     .poll_accept_uni(cx)
@@ -337,8 +358,14 @@ impl Session {
     /// Accept a new bidirectional stream. See [`quinn::Connection::accept_bi`].
     pub async fn accept_bi(&self) -> Result<(SendStream, RecvStream), SessionError> {
         if let Some(accept) = &self.accept {
+            let _guard = accept
+                .bi
+                .acquire()
+                .await
+                .expect("accept semaphore is never closed");
             poll_fn(|cx| {
                 accept
+                    .streams
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner)
                     .poll_accept_bi(cx)
@@ -399,7 +426,7 @@ impl Session {
             // Validate and strip the session ID from the datagram.
             let actual_id =
                 VarInt::decode(&mut cursor).map_err(|_| WebTransportError::UnknownSession)?;
-            if actual_id != session_id {
+            if actual_id.into_inner() != session_id.into_inner() / 4 {
                 return Err(WebTransportError::UnknownSession.into());
             }
         }
@@ -413,7 +440,7 @@ impl Session {
     /// Send an application datagram to the remote peer.
     ///
     /// Datagrams are unreliable and may be dropped or delivered out of order.
-    /// The data must be smaller than [`max_datagram_size`](Self::max_datagram_size).
+    /// The data length must not exceed [`max_datagram_size`](Self::max_datagram_size).
     pub fn send_datagram(&self, data: Bytes) -> Result<(), SessionError> {
         if !self.header_datagram.is_empty() {
             // Quinn requires allocation to prepend the session header.
@@ -468,12 +495,19 @@ impl Session {
 
     /// Wait until the session is closed and return the error. See [`quinn::Connection::closed`].
     pub async fn closed(&self) -> SessionError {
-        self.conn.closed().await.into()
+        let reason = self.conn.closed().await;
+        self.capsule_close
+            .get()
+            .map(|(code, text)| WebTransportError::Closed(*code, text.clone()).into())
+            .unwrap_or_else(|| reason.into())
     }
 
     /// Return the close reason, or `None` if the session is still open. See [`quinn::Connection::close_reason`].
     pub fn close_reason(&self) -> Option<SessionError> {
-        self.conn.close_reason().map(Into::into)
+        self.capsule_close
+            .get()
+            .map(|(code, text)| WebTransportError::Closed(*code, text.clone()).into())
+            .or_else(|| self.conn.close_reason().map(Into::into))
     }
 
     async fn write_full(send: &mut quinn::SendStream, buf: &[u8]) -> Result<(), SessionError> {
@@ -492,6 +526,7 @@ impl Session {
         Self {
             conn,
             session_id: None,
+            capsule_close: Default::default(),
             header_uni: Default::default(),
             header_bi: Default::default(),
             header_datagram: Default::default(),
@@ -537,6 +572,13 @@ type AcceptBi = dyn Stream<Item = Result<(quinn::SendStream, quinn::RecvStream),
 type PendingUni = dyn Future<Output = Result<(UniStream, quinn::RecvStream), SessionError>> + Send;
 type PendingBi = dyn Future<Output = Result<Option<(quinn::SendStream, quinn::RecvStream)>, SessionError>>
     + Send;
+
+// Each direction has one poller. Queue other callers without blocking the opposite direction.
+struct SharedAccept {
+    streams: Mutex<SessionAccept>,
+    uni: tokio::sync::Semaphore,
+    bi: tokio::sync::Semaphore,
+}
 
 // Stream-accept logic, needed because streams include a WebTransport header.
 /// State machine that accepts and validates incoming streams for a single session.
@@ -589,7 +631,9 @@ impl SessionAccept {
     ) -> Poll<Result<RecvStream, SessionError>> {
         loop {
             // Accept any new streams.
-            if let Poll::Ready(Some(res)) = self.accept_uni.poll_next_unpin(cx) {
+            if self.pending_uni.len() < MAX_PENDING_STREAM_HEADERS
+                && let Poll::Ready(Some(res)) = self.accept_uni.poll_next_unpin(cx)
+            {
                 // Start decoding the header and track the pending future.
                 let recv = res?;
                 let pending = Self::decode_uni(recv, self.session_id);
@@ -661,7 +705,9 @@ impl SessionAccept {
     ) -> Poll<Result<(SendStream, RecvStream), SessionError>> {
         loop {
             // Accept any new streams.
-            if let Poll::Ready(Some(res)) = self.accept_bi.poll_next_unpin(cx) {
+            if self.pending_bi.len() < MAX_PENDING_STREAM_HEADERS
+                && let Poll::Ready(Some(res)) = self.accept_bi.poll_next_unpin(cx)
+            {
                 // Start decoding the header and track the pending future.
                 let (send, recv) = res?;
                 let pending = Self::decode_bi(send, recv, self.session_id);

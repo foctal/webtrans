@@ -36,6 +36,31 @@ async fn pair() -> (Session, Session) {
 }
 
 async fn exercise<A: SessionTrait, B: SessionTrait>(sender: &A, receiver: &B) {
+    // Register two independent task wakers before delivering either stream.
+    let (registered, mut ready) = tokio::sync::mpsc::channel(2);
+    let mut accepts = tokio::task::JoinSet::new();
+    for _ in 0..2 {
+        let receiver = receiver.clone();
+        let registered = registered.clone();
+        accepts.spawn(async move {
+            let mut accept = Box::pin(receiver.accept_uni());
+            assert!(futures::poll!(&mut accept).is_pending());
+            registered.send(()).await.unwrap();
+            accept.await.unwrap().read_all().await.unwrap()
+        });
+    }
+    for _ in 0..2 {
+        ready.recv().await.unwrap();
+    }
+    for _ in 0..2 {
+        let mut send = sender.open_uni().await.unwrap();
+        send.write_all(b"stream").await.unwrap();
+        send.finish().unwrap();
+    }
+    while let Some(result) = accepts.join_next().await {
+        assert_eq!(result.unwrap(), b"stream"[..]);
+    }
+
     // Exercise partial writes and flow-control updates with a nontrivial payload.
     let payload = Bytes::from((0..256 * 1024).map(|i| (i % 251) as u8).collect::<Vec<_>>());
     let send_payload = payload.clone();
@@ -118,14 +143,7 @@ async fn quion_client_with_quinn_server() {
         exercise(&server, &client).await;
         client.close(72, b"interop");
         let error = server.closed().await;
-        assert!(
-            matches!(
-                error,
-                webtrans_quinn::SessionError::ConnectionError(
-                    webtrans_quinn::quinn::ConnectionError::LocallyClosed
-                )
-            ) || error.session_error() == Some((72, "interop".into()))
-        );
+        assert_eq!(error.session_error(), Some((72, "interop".into())));
     })
     .await;
 }
@@ -155,14 +173,7 @@ async fn quinn_client_with_quion_server() {
         exercise(&server, &client).await;
         server.close(73, b"interop");
         let error = client.closed().await;
-        assert!(
-            matches!(
-                error,
-                webtrans_quinn::SessionError::ConnectionError(
-                    webtrans_quinn::quinn::ConnectionError::LocallyClosed
-                )
-            ) || error.session_error() == Some((73, "interop".into()))
-        );
+        assert_eq!(error.session_error(), Some((73, "interop".into())));
     })
     .await;
 }
