@@ -27,6 +27,7 @@ quinn = ["dep:webtrans-quinn"]
 quion = ["dep:webtrans-quion"]
 
 [dev-dependencies]
+http = { workspace = true }
 anyhow = "1"
 clap = { version = "4", features = ["derive"] }
 rustls = { version = "0.23.45", default-features = false, features = ["logging", "std"] }
