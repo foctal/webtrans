@@ -15,14 +15,14 @@ For the default Quinn backend, add:
 
 ```toml
 [dependencies]
-webtrans = "0.6"
+webtrans = "0.7"
 ```
 
 To select Quion instead:
 
 ```toml
 [dependencies]
-webtrans = { version = "0.6", default-features = false, features = ["quion"] }
+webtrans = { version = "0.7", default-features = false, features = ["quion"] }
 ```
 
 Both backends expose `ClientBuilder`, `ServerBuilder`, and `Session`. If both

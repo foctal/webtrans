@@ -1752,7 +1752,7 @@ dependencies = [
 
 [[package]]
 name = "webtrans-proto"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "bytes",
  "http",
@@ -1763,7 +1763,7 @@ dependencies = [
 
 [[package]]
 name = "webtrans-quinn"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "bytes",
  "futures",
@@ -1783,7 +1783,7 @@ dependencies = [
 
 [[package]]
 name = "webtrans-quion"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "bytes",
  "futures",
@@ -1803,7 +1803,7 @@ dependencies = [
 
 [[package]]
 name = "webtrans-trait"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "bytes",
 ]
