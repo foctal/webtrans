@@ -34,11 +34,13 @@ async fn main() -> Result<()> {
 }
 
 async fn next_request(server: &mut backend::Server) -> Result<backend::Request> {
-    server
-        .accept()
-        .await
-        .context("server endpoint closed")?
-        .map_err(Into::into)
+    let request = server.accept().await.context("server endpoint closed")??;
+    let origin = url::Url::parse(request.origin().context("missing browser Origin")?)?;
+    anyhow::ensure!(
+        origin.scheme() == "http" && origin.host_str() == Some("127.0.0.1"),
+        "unexpected browser origin"
+    );
+    Ok(request)
 }
 
 async fn serve_echo(server: &mut backend::Server) -> Result<()> {

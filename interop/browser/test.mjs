@@ -18,32 +18,6 @@ const server = spawn(
   { cwd: repository, stdio: ["ignore", "pipe", "inherit"] },
 );
 
-const lines = createInterface({ input: server.stdout });
-const [ready] = await once(lines, "line");
-const match = /^READY (\d+) ([0-9a-f]{64})$/.exec(ready);
-assert.ok(match, `unexpected server readiness line: ${ready}`);
-const [, port, fingerprint] = match;
-const certificateHash = Uint8Array.from(
-  fingerprint.match(/../g).map((byte) => Number.parseInt(byte, 16)),
-);
-
-const pageServer = http.createServer((_request, response) => {
-  response.writeHead(200, { "content-type": "text/html" });
-  response.end("<!doctype html><title>WebTransport interoperability</title>");
-});
-pageServer.listen(0, "127.0.0.1");
-await once(pageServer, "listening");
-const pagePort = pageServer.address().port;
-
-const browser = await chromium.launch({ headless: true });
-const page = await browser.newPage();
-await page.goto(`http://127.0.0.1:${pagePort}`);
-
-const options = {
-  base: `https://127.0.0.1:${port}`,
-  certificateHash: Array.from(certificateHash),
-};
-
 async function exerciseEcho(page, testOptions) {
   return page.evaluate(async ({ base, certificateHash }) => {
     const transport = new WebTransport(`${base}/echo`, {
@@ -90,7 +64,36 @@ async function exerciseEcho(page, testOptions) {
   }, testOptions);
 }
 
-try {
+let pageServer;
+let browser;
+const exited = once(server, "exit");
+async function run() {
+  const lines = createInterface({ input: server.stdout });
+  const { value: ready } = await lines[Symbol.asyncIterator]().next();
+  const match = /^READY (\d+) ([0-9a-f]{64})$/.exec(ready);
+  assert.ok(match, `unexpected server readiness line: ${ready}`);
+  const [, port, fingerprint] = match;
+  const certificateHash = Uint8Array.from(
+    fingerprint.match(/../g).map((byte) => Number.parseInt(byte, 16)),
+  );
+
+  pageServer = http.createServer((_request, response) => {
+    response.writeHead(200, { "content-type": "text/html" });
+    response.end("<!doctype html><title>WebTransport interoperability</title>");
+  });
+  pageServer.listen(0, "127.0.0.1");
+  await once(pageServer, "listening");
+  const pagePort = pageServer.address().port;
+
+  browser = await chromium.launch({ headless: true });
+  const page = await browser.newPage();
+  await page.goto(`http://127.0.0.1:${pagePort}`);
+
+  const options = {
+    base: `https://127.0.0.1:${port}`,
+    certificateHash: Array.from(certificateHash),
+  };
+
   await exerciseEcho(page, options);
 
   const closeInfo = await page.evaluate(async ({ base, certificateHash }) => {
@@ -131,10 +134,26 @@ try {
   assert.equal(rejected, true, "Chromium accepted a rejected request");
 
   await exerciseEcho(page, options);
-} finally {
-  await browser.close();
-  pageServer.close();
+  const [code] = await exited;
+  assert.equal(code, 0, "Chromium interoperability server failed");
 }
 
-const exitCode = server.exitCode ?? (await once(server, "exit"))[0];
-assert.equal(exitCode, 0, "Chromium interoperability server failed");
+let timer;
+try {
+  await Promise.race([
+    run(),
+    exited.then(([code]) => {
+      if (code !== 0) throw new Error(`interop server exited with code ${code}`);
+      // A normal exit may precede the browser's last acknowledgement.
+      return new Promise(() => {});
+    }),
+    new Promise((_, reject) => {
+      timer = setTimeout(() => reject(new Error("Chromium interop timed out")), 300_000);
+    }),
+  ]);
+} finally {
+  clearTimeout(timer);
+  if (server.exitCode === null && server.signalCode === null) server.kill();
+  await browser?.close();
+  pageServer?.close();
+}
