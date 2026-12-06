@@ -1,186 +1,112 @@
-use std::cmp;
-use std::future::Future;
-use std::io;
-use std::pin::Pin;
-use std::task::{Context, Poll};
-
+use crate::Error;
 use bytes::{BufMut, Bytes};
 use futures_io::AsyncRead;
 use js_sys::Uint8Array;
-use web_sys::WebTransportReceiveStream;
-
-use crate::Error;
-use web_streams::Reader;
-
-type ReadFuture = Pin<Box<dyn Future<Output = (Reader<Uint8Array>, io::Result<Option<Bytes>>)>>>;
-
-enum ReadState {
-    Idle,
-    Reading(ReadFuture),
-}
+use std::{
+    future::Future,
+    io,
+    pin::Pin,
+    task::{Context, Poll, ready},
+};
+use wasm_bindgen::{JsCast, JsValue};
+use wasm_bindgen_futures::JsFuture;
+use web_sys::{ReadableStreamDefaultReader, ReadableStreamReadResult, WebTransportReceiveStream};
 
 /// A byte stream received from the remote peer.
-///
-/// Either side may close with an error code, or the peer may close with a FIN.
 pub struct RecvStream {
-    stream: WebTransportReceiveStream,
+    reader: ReadableStreamDefaultReader,
     eof: bool,
-    reader: Option<Reader<Uint8Array>>,
     buffer: Bytes,
-    read_state: ReadState,
+    pending: Option<JsFuture>,
 }
 
 impl RecvStream {
     pub(super) fn new(stream: WebTransportReceiveStream) -> Result<Self, Error> {
-        let reader = Reader::new(&stream)?;
-
         Ok(Self {
-            stream,
+            reader: ReadableStreamDefaultReader::new(&stream)?,
             eof: false,
-            reader: Some(reader),
             buffer: Bytes::new(),
-            read_state: ReadState::Idle,
+            pending: None,
         })
     }
 
-    /// Read the next chunk of data with the provided maximum size.
-    ///
-    /// This returns a chunk of data instead of copying, which can be more efficient.
-    /// Cancellation retains the pending JS read for the next caller. A zero
-    /// maximum returns an empty chunk without consuming input.
+    /// Read at most the specified number of bytes. Cancelling retains the pending read.
     pub async fn read(&mut self, max: usize) -> Result<Option<Bytes>, Error> {
-        std::future::poll_fn(|cx| self.poll_chunk(cx, max))
-            .await
-            .map_err(|error| Error::Unknown(error.to_string().into()))
+        std::future::poll_fn(|cx| self.poll_chunk(cx, max)).await
     }
 
-    /// Read some data into the provided buffer.
-    ///
-    /// Returns the (non-zero) number of bytes read, or `None` if the stream is closed.
-    /// Advances the buffer by the number of bytes read.
+    /// Fill the available space with the next chunk and advance the buffer.
     pub async fn read_buf<B: BufMut>(&mut self, buf: &mut B) -> Result<Option<usize>, Error> {
-        let chunk = match self.read(buf.remaining_mut()).await? {
-            Some(chunk) => chunk,
-            None => return Ok(None),
+        let Some(chunk) = self.read(buf.remaining_mut()).await? else {
+            return Ok(None);
         };
-
         let size = chunk.len();
         buf.put(chunk);
-
         Ok(Some(size))
     }
 
-    /// Abort reading from the stream with the given reason.
-    pub fn stop(&mut self, reason: &str) {
-        self.eof = true;
-        self.buffer = Bytes::new();
-        self.read_state = ReadState::Idle;
-        if let Some(reader) = self.reader.as_mut() {
-            reader.abort(reason);
-        } else {
-            let cancel = self.stream.cancel_with_reason(&reason.into());
-            wasm_bindgen_futures::spawn_local(async move {
-                let _ = wasm_bindgen_futures::JsFuture::from(cancel).await;
-            });
+    fn cancel(&mut self, reason: &JsValue) {
+        if !self.eof {
+            self.eof = true;
+            self.pending = None;
+            self.buffer = Bytes::new();
+            drop(JsFuture::from(self.reader.cancel_with_reason(reason)));
         }
     }
 
-    /// Block until the stream has closed and return the error code, if any.
+    /// Stop reading with a local diagnostic message.
+    pub fn stop(&mut self, reason: &str) {
+        self.cancel(&reason.into());
+    }
+
+    /// Wait for stream closure and return the peer's stream error code, if any.
     pub async fn closed(&self) -> Result<Option<u8>, Error> {
-        let reader = match self.reader.as_ref() {
-            Some(reader) => reader,
-            None => return Err(Error::Unknown("reader is unavailable".into())),
-        };
+        crate::error::stream_closed(self.reader.closed()).await
+    }
 
-        let err = match reader.closed().await {
-            Ok(()) => return Ok(None),
-            Err(err) => Error::from(err),
-        };
-
-        // If this is a WebTransportError, extract the error code when available.
-        if let Error::Stream(err) = &err
-            && let Some(code) = err.stream_error_code()
-        {
-            return Ok(Some(code));
+    fn poll_chunk(
+        &mut self,
+        cx: &mut Context<'_>,
+        max: usize,
+    ) -> Poll<Result<Option<Bytes>, Error>> {
+        if max == 0 {
+            return Poll::Ready(Ok(Some(Bytes::new())));
         }
-
-        Err(err)
+        for _ in 0..16 {
+            if !self.buffer.is_empty() {
+                let size = max.min(self.buffer.len());
+                return Poll::Ready(Ok(Some(self.buffer.split_to(size))));
+            }
+            if self.eof {
+                return Poll::Ready(Ok(None));
+            }
+            let pending = self
+                .pending
+                .get_or_insert_with(|| self.reader.read().into());
+            let result = ready!(Pin::new(pending).poll(cx));
+            self.pending = None;
+            let result: ReadableStreamReadResult = match result {
+                Ok(value) => value.unchecked_into(),
+                Err(error) => {
+                    self.eof = true;
+                    return Poll::Ready(Err(error.into()));
+                }
+            };
+            if result.get_done() == Some(true) {
+                self.eof = true;
+                return Poll::Ready(Ok(None));
+            }
+            self.buffer = Bytes::from(result.get_value().unchecked_into::<Uint8Array>().to_vec());
+        }
+        cx.waker().wake_by_ref();
+        Poll::Pending
     }
 }
 
 impl Drop for RecvStream {
     fn drop(&mut self) {
         self.stop("dropped");
-    }
-}
-
-impl RecvStream {
-    fn poll_inflight_read(&mut self, cx: &mut Context<'_>) -> Poll<io::Result<Option<Bytes>>> {
-        match &mut self.read_state {
-            ReadState::Idle => Poll::Ready(Ok(None)),
-            ReadState::Reading(fut) => match fut.as_mut().poll(cx) {
-                Poll::Pending => Poll::Pending,
-                Poll::Ready((reader, result)) => {
-                    self.reader = Some(reader);
-                    self.read_state = ReadState::Idle;
-                    Poll::Ready(result)
-                }
-            },
-        }
-    }
-
-    fn error_unavailable() -> io::Error {
-        io::Error::other("reader is unavailable")
-    }
-
-    fn to_io_error(error: Error) -> io::Error {
-        io::Error::other(error.to_string())
-    }
-}
-
-impl RecvStream {
-    fn poll_chunk(&mut self, cx: &mut Context<'_>, max: usize) -> Poll<io::Result<Option<Bytes>>> {
-        if max == 0 {
-            return Poll::Ready(Ok(Some(Bytes::new())));
-        }
-        // Bound work per poll if a JS source produces empty chunks repeatedly.
-        for _ in 0..16 {
-            if !self.buffer.is_empty() {
-                let size = cmp::min(max, self.buffer.len());
-                return Poll::Ready(Ok(Some(self.buffer.split_to(size))));
-            }
-            if self.eof {
-                return Poll::Ready(Ok(None));
-            }
-            if matches!(self.read_state, ReadState::Idle) {
-                let mut reader = match self.reader.take() {
-                    Some(reader) => reader,
-                    None => return Poll::Ready(Err(Self::error_unavailable())),
-                };
-                self.read_state = ReadState::Reading(Box::pin(async move {
-                    let result = reader
-                        .read()
-                        .await
-                        .map(|data| data.map(|value| Bytes::from(value.to_vec())))
-                        .map_err(|err| Self::to_io_error(err.into()));
-                    (reader, result)
-                }));
-            }
-            match self.poll_inflight_read(cx) {
-                Poll::Pending => return Poll::Pending,
-                Poll::Ready(Err(err)) => {
-                    self.eof = true;
-                    return Poll::Ready(Err(err));
-                }
-                Poll::Ready(Ok(None)) => {
-                    self.eof = true;
-                    return Poll::Ready(Ok(None));
-                }
-                Poll::Ready(Ok(Some(chunk))) => self.buffer = chunk,
-            }
-        }
-        cx.waker().wake_by_ref();
-        Poll::Pending
+        self.reader.release_lock();
     }
 }
 
@@ -192,7 +118,7 @@ impl AsyncRead for RecvStream {
     ) -> Poll<io::Result<usize>> {
         match self.poll_chunk(cx, buf.len()) {
             Poll::Pending => Poll::Pending,
-            Poll::Ready(Err(error)) => Poll::Ready(Err(error)),
+            Poll::Ready(Err(error)) => Poll::Ready(Err(io::Error::other(error.to_string()))),
             Poll::Ready(Ok(None)) => Poll::Ready(Ok(0)),
             Poll::Ready(Ok(Some(chunk))) => {
                 buf[..chunk.len()].copy_from_slice(&chunk);
@@ -219,16 +145,12 @@ impl webtrans_trait::RecvStream for RecvStream {
     }
 
     fn stop(&mut self, code: u32) {
-        Self::stop(self, &code.to_string());
+        self.cancel(&crate::error::stream_reason(code));
     }
 
     async fn closed(&mut self) -> Result<(), Self::Error> {
-        match Self::closed(self).await? {
-            Some(code) => Err(Error::Unknown(
-                format!("stream closed with code {code}").into(),
-            )),
-            None => Ok(()),
-        }
+        JsFuture::from(self.reader.closed()).await?;
+        Ok(())
     }
 }
 
