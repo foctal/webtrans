@@ -121,3 +121,7 @@ resets with older peers. Check `Session::reset_stream_at_negotiated()` for the
 connection's negotiated capability. Quinn uses ordinary resets. Older browsers support only
 eight-bit stream error codes. The transport traits expose the full code when
 the browser supports it.
+
+## License
+
+Licensed under either the [MIT license](https://github.com/foctal/webtrans/blob/main/LICENSE-MIT) or the [Apache License, Version 2.0](https://github.com/foctal/webtrans/blob/main/LICENSE-APACHE), at your option.

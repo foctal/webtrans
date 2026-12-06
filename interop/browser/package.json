@@ -1,6 +1,7 @@
 {
   "name": "webtrans-chromium-interop",
   "private": true,
+  "license": "(MIT OR Apache-2.0)",
   "type": "module",
   "scripts": {
     "test": "node test.mjs"

@@ -1,0 +1,9 @@
+Parts of src/huffman.rs and src/qpack.rs are derived from hyperium/h3
+(https://github.com/hyperium/h3).
+Copyright (c) 2020 h3 authors
+Licensed under the MIT license (see LICENSE-MIT).
+
+Parts of src/varint.rs are derived from Quinn (https://github.com/quinn-rs/quinn).
+Copyright (c) 2018 The quinn Developers
+Licensed under either the MIT license or the Apache License, Version 2.0
+(see LICENSE-MIT and LICENSE-APACHE).

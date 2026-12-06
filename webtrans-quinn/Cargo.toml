@@ -9,7 +9,7 @@ repository = "https://github.com/foctal/webtrans"
 readme = "../README.md"
 keywords = ["network", "webtransport", "native"]
 categories = ["network-programming", "web-programming"]
-license = "MIT"
+license.workspace = true
 
 [dependencies]
 bytes = { workspace = true }
