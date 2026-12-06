@@ -28,6 +28,7 @@ pub fn default_provider() -> Provider {
         return provider;
     }
     #[cfg(feature = "ring")]
+    #[allow(deprecated)] // The ring feature explicitly selects the classical provider.
     {
         return Arc::new(rustls::crypto::ring::default_provider());
     }

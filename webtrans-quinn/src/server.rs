@@ -256,6 +256,13 @@ impl Request {
         &self.url
     }
 
+    /// Return the Origin header, when supplied by the client.
+    ///
+    /// Check browser origins against the application's allowlist before accepting.
+    pub fn origin(&self) -> Option<&str> {
+        self.connect.as_ref()?.origin.as_deref()
+    }
+
     /// Accept the session and return a 200 OK response.
     pub async fn ok(mut self) -> Result<Session, ServerError> {
         let mut connect = self

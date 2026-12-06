@@ -96,11 +96,21 @@ impl ServerBuilder {
 
         config.alpn_protocols = vec![crate::ALPN.as_bytes().to_vec()]; // Required ALPN.
 
+        self.bind(config)
+    }
+
+    fn bind(self, config: rustls::ServerConfig) -> Result<Server, ServerError> {
         let config = quion::ServerConfig::builder()
             .with_rustls_config(config)
             .with_transport_config(self.transport)
             .build()?;
-        let server = quion::Endpoint::server(config, self.addr)?;
+        let server = if self.addr.is_ipv6() && self.addr.ip().is_unspecified() {
+            let socket = bind_dual_stack(self.addr)
+                .map_err(|error| ServerError::IoError(Arc::new(error)))?;
+            quion::Endpoint::server_from_socket(config, socket)?
+        } else {
+            quion::Endpoint::server(config, self.addr)?
+        };
 
         let driver = Arc::new(server.spawn_default_server_udp_driver(65_535)?);
         Ok(Server::with_accept_limits(
@@ -130,20 +140,20 @@ impl ServerBuilder {
 
         config.alpn_protocols = vec![crate::ALPN.as_bytes().to_vec()];
 
-        let config = quion::ServerConfig::builder()
-            .with_rustls_config(config)
-            .with_transport_config(self.transport)
-            .build()?;
-        let server = quion::Endpoint::server(config, self.addr)?;
-
-        let driver = Arc::new(server.spawn_default_server_udp_driver(65_535)?);
-        Ok(Server::with_accept_limits(
-            server,
-            driver,
-            self.handshake_timeout,
-            self.max_pending_handshakes,
-        ))
+        self.bind(config)
     }
+}
+
+#[cfg(any(feature = "ring", feature = "aws-lc-rs"))]
+fn bind_dual_stack(addr: std::net::SocketAddr) -> std::io::Result<std::net::UdpSocket> {
+    let socket = socket2::Socket::new(
+        socket2::Domain::IPV6,
+        socket2::Type::DGRAM,
+        Some(socket2::Protocol::UDP),
+    )?;
+    socket.set_only_v6(false)?;
+    socket.bind(&addr.into())?;
+    Ok(socket.into())
 }
 
 /// A WebTransport server that accepts new sessions.
@@ -261,6 +271,13 @@ impl Request {
     /// Return the URL provided by the client.
     pub fn url(&self) -> &Url {
         &self.url
+    }
+
+    /// Return the Origin header, when supplied by the client.
+    ///
+    /// Check browser origins against the application's allowlist before accepting.
+    pub fn origin(&self) -> Option<&str> {
+        self.connect.as_ref()?.origin.as_deref()
     }
 
     /// Accept the session and return a 200 OK response.

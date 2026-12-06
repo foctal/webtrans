@@ -29,6 +29,7 @@ pub enum ConnectError {
 pub struct Connect {
     // The CONNECT request sent by the client.
     request: ConnectRequest,
+    pub(super) origin: Option<String>,
 
     // Keep references to send/recv streams so they remain open until drop.
     send: quinn::SendStream,
@@ -43,12 +44,13 @@ impl Connect {
         // Any other request type is treated as an error.
         let (send, mut recv) = conn.accept_bi().await?;
 
-        let request = webtrans_proto::ConnectRequest::read(&mut recv).await?;
+        let (request, origin) = ConnectRequest::read_with_origin(&mut recv).await?;
         tracing::debug!("received CONNECT request: {request:?}");
 
         // The request decoded successfully, so we can respond.
         Ok(Self {
             request,
+            origin,
             send,
             recv,
         })
@@ -65,15 +67,20 @@ impl Connect {
     }
 
     pub async fn reject(&mut self, status: http::StatusCode) -> Result<(), ConnectError> {
-        self.respond(status).await?;
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+        tokio::time::timeout_at(deadline, self.respond(status))
+            .await
+            .map_err(|_| {
+                webtrans_proto::ConnectError::from(std::io::Error::new(
+                    std::io::ErrorKind::TimedOut,
+                    "timed out writing CONNECT rejection",
+                ))
+            })??;
         self.send
             .finish()
             .map_err(|_| ConnectError::UnexpectedEnd)?;
-        // Once the response and FIN are queued, a peer may immediately close
-        // the rejected connection. Waiting here keeps the control streams alive
-        // long enough to avoid racing the response, but the resulting stop or
-        // connection-close status does not invalidate the rejection.
-        let _ = self.send.stopped().await;
+        // Retain the control streams until the rejection is acknowledged or the deadline expires.
+        let _ = tokio::time::timeout_at(deadline, self.send.stopped()).await;
         Ok(())
     }
 
@@ -87,16 +94,23 @@ impl Connect {
         tracing::debug!("sending CONNECT request: {request:?}");
         request.write(&mut send).await?;
 
-        let response = webtrans_proto::ConnectResponse::read(&mut recv).await?;
+        let response = loop {
+            let response = ConnectResponse::read(&mut recv).await?;
+            if !response.status.is_informational()
+                || response.status == http::StatusCode::SWITCHING_PROTOCOLS
+            {
+                break response;
+            }
+        };
         tracing::debug!("received CONNECT response: {response:?}");
 
-        // Return an error if the response is not 200 OK.
-        if response.status != http::StatusCode::OK {
+        if !response.status.is_success() {
             return Err(ConnectError::ErrorStatus(response.status));
         }
 
         Ok(Self {
             request,
+            origin: None,
             send,
             recv,
         })
