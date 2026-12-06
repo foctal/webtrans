@@ -13,6 +13,10 @@ struct Args {
     #[arg(short, long, default_value = "[::]:4443")]
     addr: std::net::SocketAddr,
 
+    /// Browser origin allowed to use the echo server (the default Trunk development server).
+    #[arg(long, default_value = "http://127.0.0.1:8080")]
+    allowed_origin: String,
+
     /// Use certificates at this path, encoded as PEM.
     #[arg(long)]
     pub tls_cert: Option<path::PathBuf>,
@@ -50,15 +54,26 @@ async fn main() -> anyhow::Result<()> {
 
     // Accept new connections.
     while let Some(result) = server.accept().await {
-        let conn = match result {
+        let request = match result {
             Ok(conn) => conn,
             Err(error) => {
                 tracing::warn!("failed to accept WebTransport request: {error}");
                 continue;
             }
         };
+        if request
+            .origin()
+            .is_some_and(|origin| origin != args.allowed_origin)
+        {
+            tokio::spawn(async move {
+                if let Err(error) = request.close(http::StatusCode::FORBIDDEN).await {
+                    tracing::warn!("failed to reject origin: {error}");
+                }
+            });
+            continue;
+        }
         tokio::spawn(async move {
-            let err = run_conn(conn).await;
+            let err = run_conn(request).await;
             if let Err(err) = err {
                 tracing::error!("connection failed: {err}")
             }
