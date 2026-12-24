@@ -15,20 +15,19 @@ For the default Quinn backend, add:
 
 ```toml
 [dependencies]
-webtrans = "0.7"
+webtrans = "0.8"
 ```
 
 To select Quion instead:
 
 ```toml
 [dependencies]
-webtrans = { version = "0.7", default-features = false, features = ["quion"] }
+webtrans = { version = "0.8", default-features = false, features = ["quion"] }
 ```
 
 Both backends expose `ClientBuilder`, `ServerBuilder`, and `Session`. If both
 features are enabled, the top-level types use Quinn and the Quion backend is
-available through `webtrans::quion`. The source tree uses Quion 0.3. Applications
-using its transport types can import them through `webtrans_quion::quion`.
+available through `webtrans::quion`.
 
 The native crates implement Tokio stream I/O and the traits in `webtrans-trait`.
 They use ring by default. To use AWS-LC, depend directly on `webtrans-quinn` or
