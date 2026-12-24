@@ -520,7 +520,7 @@ dependencies = [
 
 [[package]]
 name = "webtrans-proto"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "bytes",
  "http",

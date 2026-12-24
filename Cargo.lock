@@ -2396,7 +2396,7 @@ dependencies = [
 
 [[package]]
 name = "webtrans"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -2415,7 +2415,7 @@ dependencies = [
 
 [[package]]
 name = "webtrans-proto"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "bytes",
  "criterion",
@@ -2427,7 +2427,7 @@ dependencies = [
 
 [[package]]
 name = "webtrans-quinn"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "bytes",
  "futures",
@@ -2448,7 +2448,7 @@ dependencies = [
 
 [[package]]
 name = "webtrans-quion"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "bytes",
  "futures",
@@ -2470,7 +2470,7 @@ dependencies = [
 
 [[package]]
 name = "webtrans-trait"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "bytes",
  "futures",
@@ -2478,7 +2478,7 @@ dependencies = [
 
 [[package]]
 name = "webtrans-wasm"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "bytes",
  "futures",
@@ -2496,7 +2496,7 @@ dependencies = [
 
 [[package]]
 name = "webtrans-wasm-demo"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "bytes",
  "console_error_panic_hook",
