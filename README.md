@@ -27,7 +27,7 @@ webtrans = { version = "0.7", default-features = false, features = ["quion"] }
 
 Both backends expose `ClientBuilder`, `ServerBuilder`, and `Session`. If both
 features are enabled, the top-level types use Quinn and the Quion backend is
-available through `webtrans::quion`. The source tree uses Quion 0.3. Applications
+available through `webtrans::quion`. The source tree uses Quion 0.4. Applications
 using its transport types can import them through `webtrans_quion::quion`.
 
 The native crates implement Tokio stream I/O and the traits in `webtrans-trait`.

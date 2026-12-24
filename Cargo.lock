@@ -1398,13 +1398,14 @@ dependencies = [
 
 [[package]]
 name = "quion"
-version = "0.3.1"
+version = "0.4.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "61a6e405e32248d1d78e89770b28545353150064acd8da6b418be9e533271639"
+checksum = "730d48907a198caf35d543cd5e6b5830002d8bb8b08cfb27c966ff82cb01c8c7"
 dependencies = [
  "bytes",
  "event-listener",
  "hmac",
+ "parking_lot",
  "quion-proto",
  "quion-udp",
  "rand 0.9.5",
@@ -1421,9 +1422,9 @@ dependencies = [
 
 [[package]]
 name = "quion-proto"
-version = "0.3.1"
+version = "0.4.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b646645e43b0f84a23dfbb317b99cd938a5b8f431b506e3788f4e2ad6ce8ae10"
+checksum = "486b11dc8472ca4e1ebb0cb902cf822a4b136a767ddfda5b408aa9707596a5c8"
 dependencies = [
  "aes-gcm",
  "aws-lc-rs",
@@ -1441,9 +1442,9 @@ dependencies = [
 
 [[package]]
 name = "quion-udp"
-version = "0.3.1"
+version = "0.4.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3c4184ec69c6dcfe96b8abdec5ea8239f90e8656a1f9032b168e1a00508a0fa2"
+checksum = "b3375516c50813a183b7df5b43cac012c6bf74c5a8fc9b472995092397e6856e"
 dependencies = [
  "libc",
  "smallvec",
@@ -1830,9 +1831,9 @@ dependencies = [
 
 [[package]]
 name = "serde_json"
-version = "1.0.149"
+version = "1.0.157"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "83fc039473c5595ace860d8c4fafa220ff474b3fc6bfdb4293327f1a37e94d86"
+checksum = "debc07d7854b58dfc9e9b75c1ed833dbc8fa7e5a1458fc0c7e33d217567eb9cc"
 dependencies = [
  "itoa",
  "memchr",

@@ -20,7 +20,7 @@ tracing = { workspace = true }
 thiserror = { workspace = true }
 tokio = { version = "1", default-features = false, features = ["io-util", "macros", "sync", "time", "net"] }
 socket2 = "0.6"
-quion = { version = "0.3.1", default-features = false, features = ["runtime-tokio", "datagram"] }
+quion = { version = "0.4.0", default-features = false, features = ["runtime-tokio", "datagram"] }
 rustls = { version = "0.23.45", default-features = false, features = ["logging", "std"] }
 rustls-native-certs = "0.8"
 rcgen = "0.14"
